@@ -1,0 +1,7 @@
+-xc
+-std=c17
+-Wall
+-Wextra
+-Werror
+-I/opt/homebrew/include/SDL2
+-D_THREAD_SAFE
