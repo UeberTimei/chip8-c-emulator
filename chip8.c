@@ -1,7 +1,7 @@
-#include <stdio.h>
-#include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "SDL.h"
 
@@ -38,7 +38,10 @@ bool init_sdl(sdl_t *sdl, const config_t config) {
     return false;
   }
 
-  sdl->window = SDL_CreateWindow("UeberCHIP-8 Emulator", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, config.window_width * config.scale_factor, config.window_height * config.scale_factor, 0);
+  sdl->window = SDL_CreateWindow("UeberCHIP-8 Emulator", SDL_WINDOWPOS_CENTERED,
+                                 SDL_WINDOWPOS_CENTERED,
+                                 config.window_width * config.scale_factor,
+                                 config.window_height * config.scale_factor, 0);
 
   if (!sdl->window) {
     SDL_Log("Could not create SDL window! %s\n", SDL_GetError());
@@ -63,17 +66,17 @@ bool init_chip8(chip8_t *chip8) {
 // Set up intial config
 bool set_config_from_args(config_t *config, const int argc, const char **argv) {
   // Set defaults
-  *config = (config_t) {
-    .window_width = 64,
-    .window_height = 32,
-    .foreground_color = 0xFFFFFFFF, // white
-    .background_color = 0x00FF00FF, // green
-    .scale_factor = 20,
+  *config = (config_t){
+      .window_width = 64,
+      .window_height = 32,
+      .foreground_color = 0xFFFFFFFF, // white
+      .background_color = 0x00FF00FF, // green
+      .scale_factor = 20,
   };
 
   // Override defaults from passed in args
-  for (size_t i = 1; i < (size_t) argc; i++) {
-    (void) argv[i];
+  for (size_t i = 1; i < (size_t)argc; i++) {
+    (void)argv[i];
   }
 
   return true;
@@ -89,37 +92,35 @@ void final_cleanup(const sdl_t sdl) {
 void clear_screen(const sdl_t sdl, const config_t config) {
   const uint8_t r = (config.background_color >> 24) & 0xFF;
   const uint8_t g = (config.background_color >> 16) & 0xFF;
-  const uint8_t b = (config.background_color >>  8) & 0xFF;
-  const uint8_t a = (config.background_color >>  0) & 0xFF;
+  const uint8_t b = (config.background_color >> 8) & 0xFF;
+  const uint8_t a = (config.background_color >> 0) & 0xFF;
 
   SDL_SetRenderDrawColor(sdl.renderer, r, g, b, a);
   SDL_RenderClear(sdl.renderer);
 }
 
 // Update screen with changes
-void update_screen(const sdl_t sdl) {
-  SDL_RenderPresent(sdl.renderer);
-}
+void update_screen(const sdl_t sdl) { SDL_RenderPresent(sdl.renderer); }
 
 void handle_input(chip8_t *chip8) {
   SDL_Event event;
 
   while (SDL_PollEvent(&event)) {
     switch (event.type) {
-      case SDL_QUIT:
+    case SDL_QUIT:
+      chip8->state = QUIT;
+      break;
+    case SDL_KEYDOWN:
+      switch (event.key.keysym.sym) {
+      case SDLK_ESCAPE:
         chip8->state = QUIT;
-        break;
-      case SDL_KEYDOWN:
-        switch (event.key.keysym.sym) {
-          case SDLK_ESCAPE:
-            chip8->state = QUIT;
-            return;
-          default:
-            break;
-        }
-        break;
+        return;
       default:
         break;
+      }
+      break;
+    default:
+      break;
     }
   }
 }
@@ -127,15 +128,18 @@ void handle_input(chip8_t *chip8) {
 int main(int argc, char **argv) {
   // Configure emulator
   config_t config = {0};
-  if (!set_config_from_args(&config, argc, (const char**) argv)) exit(EXIT_FAILURE);
+  if (!set_config_from_args(&config, argc, (const char **)argv))
+    exit(EXIT_FAILURE);
 
   // Initialize SDL
   sdl_t sdl = {0};
-  if (!init_sdl(&sdl, config)) exit(EXIT_FAILURE);
+  if (!init_sdl(&sdl, config))
+    exit(EXIT_FAILURE);
 
   // Initialize CHIP8 Machine
   chip8_t chip8 = {0};
-  if (!init_chip8(&chip8)) exit(EXIT_FAILURE);
+  if (!init_chip8(&chip8))
+    exit(EXIT_FAILURE);
 
   // Main emulator loop
   while (chip8.state != QUIT) {
