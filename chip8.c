@@ -18,6 +18,7 @@ typedef struct {
   uint32_t foreground_color;
   uint32_t background_color;
   uint32_t scale_factor;
+  bool pixel_outlines;
 } config_t;
 
 // Emulator states
@@ -27,9 +28,31 @@ typedef enum {
   PAUSED,
 } emulator_state_t;
 
+// CHIP8 Instruction format
+typedef struct {
+  uint16_t opcode;
+  uint16_t NNN; // 12 bit address/constant
+  uint8_t NN;   // 8 bit constant
+  uint8_t N;    // 4 bit constant
+  uint8_t X;    // 4 bit register identifier
+  uint8_t Y;    // 4 bit register identifier
+} instruction_t;
+
 // CHIP8 Machine object
 typedef struct {
   emulator_state_t state;
+  uint8_t ram[4096];
+  bool display_buffer[64 * 32]; // Emulate original CHIP8 resolution pixels
+  uint16_t stack[12];           // Subroutine stack
+  uint16_t *stack_ptr;          // Stack pointer
+  uint8_t V[16];                // Data registers V0-VF
+  uint16_t I;                   // Index register
+  uint16_t PC;                  // Program counter
+  uint8_t delay_timer;          // Decrements at 60Hz when > 0
+  uint8_t sound_timer;          // Decrements at 60Hz and plays tone when > 0
+  bool keypad[16];              // Hexadecimal keypad 0x0-0xF
+  char *rom_name;               // Name of the loaded ROM file
+  instruction_t instruction;    // Currently executing instruction
 } chip8_t;
 
 bool init_sdl(sdl_t *sdl, const config_t config) {
@@ -58,8 +81,63 @@ bool init_sdl(sdl_t *sdl, const config_t config) {
   return true;
 }
 
-bool init_chip8(chip8_t *chip8) {
-  chip8->state = RUNNING;
+bool init_chip8(chip8_t *chip8, const char *rom_name) {
+  const uint32_t entry_point = 0x200; // CHIP8 Roms will be loaded to 0x200
+  const uint8_t font[] = {
+      0xF0, 0x90, 0x90, 0x90, 0xF0, // 0
+      0x20, 0x60, 0x20, 0x20, 0x70, // 1
+      0xF0, 0x10, 0xF0, 0x80, 0xF0, // 2
+      0xF0, 0x10, 0xF0, 0x10, 0xF0, // 3
+      0x90, 0x90, 0xF0, 0x10, 0x10, // 4
+      0xF0, 0x80, 0xF0, 0x10, 0xF0, // 5
+      0xF0, 0x80, 0xF0, 0x80, 0xF0, // 6
+      0xF0, 0x10, 0x20, 0x40, 0x40, // 7
+      0xF0, 0x90, 0xF0, 0x90, 0xF0, // 8
+      0xF0, 0x90, 0xF0, 0x10, 0xF0, // 9
+      0xF0, 0x90, 0xF0, 0x90, 0x90, // A
+      0xE0, 0x90, 0xE0, 0x90, 0xE0, // B
+      0xF0, 0x80, 0x80, 0x80, 0xF0, // C
+      0xE0, 0x90, 0x90, 0x90, 0xE0, // D
+      0xF0, 0x80, 0xF0, 0x80, 0xF0, // E
+      0xF0, 0x80, 0xF0, 0x80, 0x80  // F
+  };
+
+  // Load font
+  memcpy(&chip8->ram[0], font, sizeof(font));
+
+  // Load ROM
+  FILE *rom = fopen(rom_name, "rb");
+
+  if (!rom) {
+    SDL_Log("Could not open ROM file! %s\n", SDL_GetError());
+    return false;
+  }
+
+  // Open ROM file
+  fseek(rom, 0, SEEK_END);
+  const size_t rom_size = ftell(rom);
+  const size_t max_size = sizeof(chip8->ram) - entry_point;
+  rewind(rom);
+
+  if (rom_size > max_size) {
+    SDL_Log("ROM file %s is too large! Rom size: %zu, Max size allowed: %zu\n",
+            rom_name, rom_size, max_size);
+    return false;
+  }
+
+  // Load ROM
+  if (fread(&chip8->ram[entry_point], rom_size, 1, rom) != 1) {
+    SDL_Log("Failed to read ROM file! %s\n", SDL_GetError());
+    return false;
+  }
+  fclose(rom);
+
+  // Set chip8 machine defaults
+  chip8->state = RUNNING;  // Default machine state to on/running
+  chip8->PC = entry_point; // Start program counter at ROM entry point
+  chip8->rom_name = (char *)rom_name;
+  chip8->stack_ptr = &chip8->stack[0];
+
   return true;
 }
 
@@ -70,8 +148,9 @@ bool set_config_from_args(config_t *config, const int argc, const char **argv) {
       .window_width = 64,
       .window_height = 32,
       .foreground_color = 0xFFFFFFFF, // white
-      .background_color = 0x00FF00FF, // green
+      .background_color = 0x000000FF, // black
       .scale_factor = 20,
+      .pixel_outlines = true,
   };
 
   // Override defaults from passed in args
@@ -100,7 +179,51 @@ void clear_screen(const sdl_t sdl, const config_t config) {
 }
 
 // Update screen with changes
-void update_screen(const sdl_t sdl) { SDL_RenderPresent(sdl.renderer); }
+void update_screen(const sdl_t sdl, const config_t config,
+                   const chip8_t chip8) {
+  SDL_Rect rectangle = {
+      .x = 0, .y = 0, .w = config.scale_factor, .h = config.scale_factor};
+
+  // Grab color values to draw
+  const uint8_t foreground_r = (config.foreground_color >> 24) & 0xFF;
+  const uint8_t foreground_g = (config.foreground_color >> 16) & 0xFF;
+  const uint8_t foreground_b = (config.foreground_color >> 8) & 0xFF;
+  const uint8_t foreground_a = (config.foreground_color >> 0) & 0xFF;
+
+  const uint8_t background_r = (config.background_color >> 24) & 0xFF;
+  const uint8_t background_g = (config.background_color >> 16) & 0xFF;
+  const uint8_t background_b = (config.background_color >> 8) & 0xFF;
+  const uint8_t background_a = (config.background_color >> 0) & 0xFF;
+
+  // Loop through display pixels, draw a rectangle per pixel to the SDL window
+  for (uint32_t i = 0; i < sizeof chip8.display_buffer; i++) {
+    // Translate 1D index i value to 2D X/Y coordinates
+    // X = i % window width
+    // Y = i / window width
+    rectangle.x = (i % config.window_width) * config.scale_factor;
+    rectangle.y = (i / config.window_width) * config.scale_factor;
+
+    if (chip8.display_buffer[i]) {
+      // Pixel is on, draw foreground color
+      SDL_SetRenderDrawColor(sdl.renderer, foreground_r, foreground_g,
+                             foreground_b, foreground_a);
+      SDL_RenderFillRect(sdl.renderer, &rectangle);
+
+      // If user wants pixel outlines, draw a black rect around the pixel
+      if (config.pixel_outlines) {
+        SDL_SetRenderDrawColor(sdl.renderer, background_r, background_g,
+                               background_b, background_a);
+        SDL_RenderDrawRect(sdl.renderer, &rectangle);
+      }
+    } else {
+      // Pixel is off, draw background color
+      SDL_SetRenderDrawColor(sdl.renderer, background_r, background_g,
+                             background_b, background_a);
+      SDL_RenderFillRect(sdl.renderer, &rectangle);
+    }
+  }
+  SDL_RenderPresent(sdl.renderer);
+}
 
 void handle_input(chip8_t *chip8) {
   SDL_Event event;
@@ -115,6 +238,15 @@ void handle_input(chip8_t *chip8) {
       case SDLK_ESCAPE:
         chip8->state = QUIT;
         return;
+      case SDLK_SPACE:
+        if (chip8->state == RUNNING) {
+          chip8->state = PAUSED; // Pause
+          puts("========== PAUSED ==========");
+        } else {
+          chip8->state = RUNNING; // Resume
+          puts("========== RUNNNING ==========");
+        }
+        break;
       default:
         break;
       }
@@ -125,7 +257,184 @@ void handle_input(chip8_t *chip8) {
   }
 }
 
+#ifdef DEBUG
+
+void print_debug_info(const chip8_t *chip8) {
+  printf("Address: 0x%04X, Opcode: 0x%04X Description: ", chip8->PC - 2,
+         chip8->instruction.opcode);
+  switch ((chip8->instruction.opcode >> 12) & 0x0F) {
+  case 0x00:
+    if (chip8->instruction.NN == 0xE0) {
+      // Clear display
+      printf("Clear Display\n");
+    } else if (chip8->instruction.opcode == 0xEE) {
+      // Return from subroutine
+      // "pop"
+      // Set PC to last address on subroutine stack so that next opcode will be
+      // gotten from that address
+      printf("Return from subroutine to address 0x%04X\n",
+             *(chip8->stack_ptr - 1));
+    } else {
+      printf("Unimplemented opcode\n");
+    }
+    break;
+  case 0x01:
+    // Jump to address NNN
+    printf("Jump to address 0x%04X\n", chip8->instruction.NNN);
+    break;
+  case 0x02:
+    // Call subroutine at NNN
+    // "push"
+    // Store current address to return to on subroutine stack and
+    // set PC to subroutine address so that next opcode is gotten
+    // from there
+    printf("Call subroutine at address 0x%04X\n", chip8->instruction.NNN);
+    break;
+  case 0x0A:
+    // Set index register I to NNN
+    printf("Set index register I to 0x%04X\n", chip8->instruction.NNN);
+    break;
+  case 0x06:
+    // Set register VX to NN
+    printf("Set register V%X to 0x%02X\n", chip8->instruction.X,
+           chip8->instruction.NN);
+    break;
+  case 0x07:
+    // Increment register VX by 1
+    printf("Increment register V%X by 1, from 0x%02X to 0x%02X\n",
+           chip8->instruction.X, chip8->V[chip8->instruction.X],
+           chip8->V[chip8->instruction.X] + 1);
+    break;
+  case 0x0D:
+    // Draw sprite at VX,VY with height N
+    printf("Draw N (%u) height sprite at coords V%X (0x%02X), V%X (0x%02X) \n"
+           "from memory location I (0x%04X), Set VF = 1 if any pixels are "
+           "turned off\n",
+           chip8->instruction.N, chip8->instruction.X,
+           chip8->V[chip8->instruction.X], chip8->instruction.Y,
+           chip8->V[chip8->instruction.Y], chip8->I);
+    break;
+  // TODO
+  default:
+    printf("Unimplemented opcode\n");
+    break;
+  }
+}
+
+#endif
+
+// Emulate one CHIP8 instruction
+void emulate_instruction(chip8_t *chip8, const config_t config) {
+  // Get next opcode from ram
+  chip8->instruction.opcode =
+      (chip8->ram[chip8->PC] << 8) | chip8->ram[chip8->PC + 1];
+  chip8->PC += 2; // Pre-increment PC for next opcode
+
+  // Fill out current instruction format
+  chip8->instruction.NNN = chip8->instruction.opcode & 0x0FFF;
+  chip8->instruction.NN = chip8->instruction.opcode & 0x00FF;
+  chip8->instruction.N = chip8->instruction.opcode & 0x0F;
+  chip8->instruction.X = (chip8->instruction.opcode >> 8) & 0x0F;
+  chip8->instruction.Y = (chip8->instruction.opcode >> 4) & 0x0F;
+
+#ifdef DEBUG
+  print_debug_info(chip8);
+#endif
+
+  // Emulate opcode
+  switch ((chip8->instruction.opcode >> 12) & 0x0F) {
+  case 0x00:
+    if (chip8->instruction.NN == 0xE0) {
+      // Clear display
+      memset(&chip8->display_buffer, 0, sizeof(chip8->display_buffer));
+    } else if (chip8->instruction.opcode == 0xEE) {
+      // Return from subroutine
+      // "pop"
+      // Set PC to last address on subroutine stack so that next opcode will be
+      // gotten from that address
+      chip8->PC = *--chip8->stack_ptr;
+    }
+    break;
+  case 0x01:
+    // Jump to address NNN
+    chip8->PC = chip8->instruction.NNN;
+    break;
+  case 0x02:
+    // Call subroutine at NNN
+    // "push"
+    // Store current address to return to on subroutine stack and
+    // set PC to subroutine address so that next opcode is gotten
+    // from there
+    *chip8->stack_ptr++ = chip8->PC;
+    chip8->PC = chip8->instruction.NNN;
+    break;
+  case 0x06:
+    // Set register VX to NN
+    chip8->V[chip8->instruction.X] = chip8->instruction.NN;
+    break;
+  case 0x07:
+    // Set register VX += NN
+    chip8->V[chip8->instruction.X] += chip8->instruction.NN;
+    break;
+  case 0x0A:
+    // Set index register I to NNN
+    chip8->I = chip8->instruction.NNN;
+    break;
+  case 0x0D: {
+    // Draw N-height sprite at cords X,Y; Read from memory location I;
+    // Screen pixels are XOR'd with sprite bits,
+    // VF (Carry flag) is set if any screen pixels are set off; This is useful
+    // for collision detection or other reasons.
+
+    uint8_t X_coordinate = chip8->V[chip8->instruction.X] % config.window_width;
+    uint8_t Y_coordinate =
+        chip8->V[chip8->instruction.Y] % config.window_height;
+    const uint8_t original_X = X_coordinate;
+
+    chip8->V[0xF] = 0; // Initialize carry flag to 0
+
+    // Loop over all N rows of the sprite
+    for (uint8_t i = 0; i < chip8->instruction.N; i++) {
+      // Get next byte/row of sprite data
+      const uint8_t sprite_data = chip8->ram[chip8->I + i];
+      X_coordinate = original_X;
+
+      for (int8_t j = 7; j >= 0; j--) {
+        // If the srite pixel and display pixel are on, then set carry flag
+        bool *pixel =
+            &chip8->display_buffer[Y_coordinate * config.window_width +
+                                   X_coordinate];
+        const bool sprite_bit = sprite_data & (1 << j);
+
+        if (sprite_bit && *pixel) {
+          chip8->V[0xF] = 1; // Set carry flag
+        }
+
+        // XOR display pixel with sprite pixel/bit
+        *pixel ^= sprite_bit;
+
+        // Stop drawing if hit right edge of screen
+        if (++X_coordinate >= config.window_width)
+          break;
+      }
+      // Stop drawing if hit bottom edge of screen
+      if (++Y_coordinate >= config.window_height)
+        break;
+    }
+    break;
+  }
+
+  default:
+    break;
+  }
+}
+
 int main(int argc, char **argv) {
+  if (argc < 2) {
+    fprintf(stderr, "Usage: %s <rom_name>\n", argv[0]);
+    exit(EXIT_FAILURE);
+  }
+
   // Configure emulator
   config_t config = {0};
   if (!set_config_from_args(&config, argc, (const char **)argv))
@@ -138,16 +447,21 @@ int main(int argc, char **argv) {
 
   // Initialize CHIP8 Machine
   chip8_t chip8 = {0};
-  if (!init_chip8(&chip8))
+  const char *rom_name = argv[1];
+
+  if (!init_chip8(&chip8, rom_name))
     exit(EXIT_FAILURE);
 
   // Main emulator loop
   while (chip8.state != QUIT) {
     // Handle user input
     handle_input(&chip8);
+    if (chip8.state == PAUSED)
+      continue;
 
     // Get_time();
     // Emulate CHIP8 Instructions
+    emulate_instruction(&chip8, config);
     // Get_time() elapsed since last get_time();
     // Delay for approximately 60hz/60fps (16.67ms) or (16.sixseven ms)
     // SDL_Delay(16 - actual time elapsed);
@@ -157,7 +471,7 @@ int main(int argc, char **argv) {
     clear_screen(sdl, config);
 
     // Update window with changes
-    update_screen(sdl);
+    update_screen(sdl, config, chip8);
   }
 
   // Cleanup
