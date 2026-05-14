@@ -7,4 +7,4 @@ debug:
 	gcc chip8.c -o chip8 $(CFLAGS) `sdl2-config --cflags --libs` -DDEBUG
 
 watch:
-	nodemon -e c,h,makefile --exec "make debug && ./chip8 'IBM Logo.ch8' || exit 1"
+	nodemon -e c,h,makefile --exec "make debug && ./chip8 'BC_test.ch8' || exit 1"

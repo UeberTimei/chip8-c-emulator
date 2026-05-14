@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "SDL.h"
 
@@ -290,9 +291,23 @@ void print_debug_info(const chip8_t *chip8) {
     // from there
     printf("Call subroutine at address 0x%04X\n", chip8->instruction.NNN);
     break;
-  case 0x0A:
-    // Set index register I to NNN
-    printf("Set index register I to 0x%04X\n", chip8->instruction.NNN);
+  case 0x03:
+    // Skip next instruction if VX == NN
+    printf("Skip next instruction because V%X (0x%02X) == 0x%02X\n",
+           chip8->instruction.X, chip8->V[chip8->instruction.X],
+           chip8->instruction.NN);
+    break;
+  case 0x04:
+    // Skip next instruction if VX != NN
+    printf("Skip next instruction because V%X (0x%02X) != 0x%02X\n",
+           chip8->instruction.X, chip8->V[chip8->instruction.X],
+           chip8->instruction.NN);
+    break;
+  case 0x05:
+    // Skip next instruction if VX == VY
+    printf("Skip next instruction because V%X (0x%02X) == V%X (0x%02X)\n",
+           chip8->instruction.X, chip8->V[chip8->instruction.X],
+           chip8->instruction.Y, chip8->V[chip8->instruction.Y]);
     break;
   case 0x06:
     // Set register VX to NN
@@ -304,6 +319,72 @@ void print_debug_info(const chip8_t *chip8) {
     printf("Increment register V%X by 1, from 0x%02X to 0x%02X\n",
            chip8->instruction.X, chip8->V[chip8->instruction.X],
            chip8->V[chip8->instruction.X] + 1);
+    break;
+  case 0x08: {
+    switch (chip8->instruction.N) {
+    case 0x0:
+      // Set register VX = VY
+      printf("Set register V%X to V%X (0x%02X)\n", chip8->instruction.X,
+             chip8->instruction.Y, chip8->V[chip8->instruction.Y]);
+      break;
+    case 0x1:
+      // Set register VX |= VY
+      printf("Set register V%X to (0x%02X | 0x%02X) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.Y], chip8->V[chip8->instruction.X]);
+      break;
+    case 0x2:
+      // Set register VX &= VY
+      printf("Set register V%X to (0x%02X & 0x%02X) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.Y], chip8->V[chip8->instruction.X]);
+      break;
+    case 0x3:
+      // Set register VX ^= VY
+      printf("Set register V%X to (0x%02X ^ 0x%02X) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.Y], chip8->V[chip8->instruction.X]);
+      break;
+    case 0x4:
+      // Set register VX += VY (no carry)
+      printf("Set register V%X to (0x%02X + 0x%02X) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.Y], chip8->V[chip8->instruction.X]);
+      break;
+    case 0x5:
+      // Set register VX -= VY (no borrow)
+      printf("Set register V%X to (0x%02X - 0x%02X) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.Y], chip8->V[chip8->instruction.X]);
+      break;
+    case 0x6:
+      // Set register VX = VY >> 1 (no carry)
+      printf("Set register V%X to (0x%02X >> 1) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.Y],
+             chip8->V[chip8->instruction.X]);
+      break;
+    case 0x7:
+      // Set register VX = VY - VX (no borrow)
+      printf("Set register V%X to (0x%02X - 0x%02X) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.Y],
+             chip8->V[chip8->instruction.X], chip8->V[chip8->instruction.X]);
+      break;
+    case 0xE:
+      // Set register VX = VY << 1 (no carry)
+      printf("Set register V%X to (0x%02X << 1) = 0x%02X\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.Y],
+             chip8->V[chip8->instruction.X]);
+      break;
+    default:
+      // Wrong/unimplemented opcode
+      printf("Wrong/unimplemented opcode");
+      break;
+    }
+    break;
+  }
+  case 0x0A:
+    // Set index register I to NNN
+    printf("Set index register I to 0x%04X\n", chip8->instruction.NNN);
     break;
   case 0x0D:
     // Draw sprite at VX,VY with height N
@@ -353,6 +434,9 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
       // Set PC to last address on subroutine stack so that next opcode will be
       // gotten from that address
       chip8->PC = *--chip8->stack_ptr;
+    } else {
+      // Unimplemented opcode 0xNNN
+      printf("Unimplemented opcode\n");
     }
     break;
   case 0x01:
@@ -368,6 +452,26 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
     *chip8->stack_ptr++ = chip8->PC;
     chip8->PC = chip8->instruction.NNN;
     break;
+  case 0x03:
+    // Skip next instruction if VX == NN
+    if (chip8->V[chip8->instruction.X] == chip8->instruction.NN) {
+      chip8->PC += 2;
+    }
+    break;
+  case 0x04:
+    // Skip next instruction if VX != NN
+    if (chip8->V[chip8->instruction.X] != chip8->instruction.NN) {
+      chip8->PC += 2;
+    }
+    break;
+  case 0x05:
+    // Skip next instruction if VX == VY
+    if (chip8->instruction.N != 0)
+      break; // Wrong opcode
+    if (chip8->V[chip8->instruction.X] == chip8->V[chip8->instruction.Y]) {
+      chip8->PC += 2;
+    }
+    break;
   case 0x06:
     // Set register VX to NN
     chip8->V[chip8->instruction.X] = chip8->instruction.NN;
@@ -376,9 +480,80 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
     // Set register VX += NN
     chip8->V[chip8->instruction.X] += chip8->instruction.NN;
     break;
+  case 0x08: {
+    switch (chip8->instruction.N) {
+    case 0x0:
+      // Set register VX = VY
+      chip8->V[chip8->instruction.X] = chip8->V[chip8->instruction.Y];
+      break;
+    case 0x1:
+      // Set register VX |= VY
+      chip8->V[chip8->instruction.X] |= chip8->V[chip8->instruction.Y];
+      break;
+    case 0x2:
+      // Set register VX &= VY
+      chip8->V[chip8->instruction.X] &= chip8->V[chip8->instruction.Y];
+      break;
+    case 0x3:
+      // Set register VX ^= VY
+      chip8->V[chip8->instruction.X] ^= chip8->V[chip8->instruction.Y];
+      break;
+    case 0x4:
+      // Set register VX += VY (no carry)
+      chip8->V[chip8->instruction.X] += chip8->V[chip8->instruction.Y];
+      // Set VF = 1 if there's overflow, 0 if not
+      chip8->V[0xF] =
+          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y] ? 1
+                                                                           : 0;
+      break;
+    case 0x5:
+      // Set register VX -= VY (no borrow)
+      chip8->V[chip8->instruction.X] -= chip8->V[chip8->instruction.Y];
+      // Set VF = 1 if there's overflow, 0 if not
+      chip8->V[0xF] =
+          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y] ? 1
+                                                                           : 0;
+      break;
+    case 0x6:
+      // Set register VX = VY >> 1 (no carry)
+      chip8->V[chip8->instruction.X] = chip8->V[chip8->instruction.Y] >> 1;
+      chip8->V[0xF] = chip8->V[chip8->instruction.X] & 0x1;
+      break;
+    case 0x7:
+      // Set register VX = VY - VX (no borrow)
+      chip8->V[chip8->instruction.X] =
+          chip8->V[chip8->instruction.Y] - chip8->V[chip8->instruction.X];
+      // Set VF = 1 if there's overflow, 0 if not
+      chip8->V[0xF] =
+          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y] ? 1
+                                                                           : 0;
+      break;
+    case 0xE:
+      // Set register VX = VY << 1 (no carry)
+      chip8->V[chip8->instruction.X] = chip8->V[chip8->instruction.Y] << 1;
+      chip8->V[0xF] = chip8->V[chip8->instruction.X] >> 7;
+      break;
+    default:
+      // Wrong/unimplemented opcode
+      break;
+    }
+    break;
+  }
+  case 0x09:
+    // if (Vx != Vy)
+    if (chip8->V[chip8->instruction.X] != chip8->V[chip8->instruction.Y])
+      chip8->PC += 2;
+    break;
   case 0x0A:
     // Set index register I to NNN
     chip8->I = chip8->instruction.NNN;
+    break;
+  case 0x0B:
+    // PC = V0 + NNN
+    chip8->PC = chip8->V[0x0] + chip8->instruction.NNN;
+    break;
+  case 0x0C:
+    chip8->V[chip8->instruction.X] = (rand() % 256) & chip8->instruction.NN;
     break;
   case 0x0D: {
     // Draw N-height sprite at cords X,Y; Read from memory location I;
@@ -451,6 +626,9 @@ int main(int argc, char **argv) {
 
   if (!init_chip8(&chip8, rom_name))
     exit(EXIT_FAILURE);
+
+  // Seed random number generator
+  srand(time(NULL));
 
   // Main emulator loop
   while (chip8.state != QUIT) {
