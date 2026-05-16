@@ -20,6 +20,7 @@ typedef struct {
   uint32_t background_color;
   uint32_t scale_factor;
   bool pixel_outlines;
+  uint32_t clock_speed;
 } config_t;
 
 // Emulator states
@@ -145,14 +146,13 @@ bool init_chip8(chip8_t *chip8, const char *rom_name) {
 // Set up intial config
 bool set_config_from_args(config_t *config, const int argc, const char **argv) {
   // Set defaults
-  *config = (config_t){
-      .window_width = 64,
-      .window_height = 32,
-      .foreground_color = 0xFFFFFFFF, // white
-      .background_color = 0x000000FF, // black
-      .scale_factor = 20,
-      .pixel_outlines = true,
-  };
+  *config = (config_t){.window_width = 64,
+                       .window_height = 32,
+                       .foreground_color = 0xFFFFFFFF, // white
+                       .background_color = 0x000000FF, // black
+                       .scale_factor = 20,
+                       .pixel_outlines = true,
+                       .clock_speed = 700};
 
   // Override defaults from passed in args
   for (size_t i = 1; i < (size_t)argc; i++) {
@@ -226,6 +226,20 @@ void update_screen(const sdl_t sdl, const config_t config,
   SDL_RenderPresent(sdl.renderer);
 }
 
+void update_timers(chip8_t *chip8, uint64_t cycles_this_frame) {
+  if (chip8->delay_timer > 0)
+    chip8->delay_timer -= cycles_this_frame;
+  if (chip8->sound_timer > 0) {
+    chip8->sound_timer -= cycles_this_frame;
+  } else {
+  };
+}
+
+// CHIP8 keypad colemak
+// 123C         1234
+// 456D         qwfp
+// 789E         arst
+// A0BF         zxcv
 void handle_input(chip8_t *chip8) {
   SDL_Event event;
 
@@ -248,6 +262,118 @@ void handle_input(chip8_t *chip8) {
           puts("========== RUNNNING ==========");
         }
         break;
+
+      case SDLK_1:
+        chip8->keypad[0x1] = true;
+        break;
+      case SDLK_2:
+        chip8->keypad[0x2] = true;
+        break;
+      case SDLK_3:
+        chip8->keypad[0x3] = true;
+        break;
+      case SDLK_4:
+        chip8->keypad[0xC] = true;
+        break;
+
+      case SDLK_q:
+        chip8->keypad[0x4] = true;
+        break;
+      case SDLK_w:
+        chip8->keypad[0x5] = true;
+        break;
+      case SDLK_f:
+        chip8->keypad[0x6] = true;
+        break;
+      case SDLK_p:
+        chip8->keypad[0xD] = true;
+        break;
+
+      case SDLK_a:
+        chip8->keypad[0x7] = true;
+        break;
+      case SDLK_r:
+        chip8->keypad[0x8] = true;
+        break;
+      case SDLK_s:
+        chip8->keypad[0x9] = true;
+        break;
+      case SDLK_t:
+        chip8->keypad[0xE] = true;
+        break;
+
+      case SDLK_z:
+        chip8->keypad[0xA] = true;
+        break;
+      case SDLK_x:
+        chip8->keypad[0x0] = true;
+        break;
+      case SDLK_c:
+        chip8->keypad[0xB] = true;
+        break;
+      case SDLK_v:
+        chip8->keypad[0xF] = true;
+        break;
+
+      default:
+        break;
+      }
+      break;
+
+    case SDL_KEYUP:
+      switch (event.key.keysym.sym) {
+      case SDLK_1:
+        chip8->keypad[0x1] = false;
+        break;
+      case SDLK_2:
+        chip8->keypad[0x2] = false;
+        break;
+      case SDLK_3:
+        chip8->keypad[0x3] = false;
+        break;
+      case SDLK_4:
+        chip8->keypad[0xC] = false;
+        break;
+
+      case SDLK_q:
+        chip8->keypad[0x4] = false;
+        break;
+      case SDLK_w:
+        chip8->keypad[0x5] = false;
+        break;
+      case SDLK_f:
+        chip8->keypad[0x6] = false;
+        break;
+      case SDLK_p:
+        chip8->keypad[0xD] = false;
+        break;
+
+      case SDLK_a:
+        chip8->keypad[0x7] = false;
+        break;
+      case SDLK_r:
+        chip8->keypad[0x8] = false;
+        break;
+      case SDLK_s:
+        chip8->keypad[0x9] = false;
+        break;
+      case SDLK_t:
+        chip8->keypad[0xE] = false;
+        break;
+
+      case SDLK_z:
+        chip8->keypad[0xA] = false;
+        break;
+      case SDLK_x:
+        chip8->keypad[0x0] = false;
+        break;
+      case SDLK_c:
+        chip8->keypad[0xB] = false;
+        break;
+      case SDLK_v:
+        chip8->keypad[0xF] = false;
+        break;
+
       default:
         break;
       }
@@ -315,10 +441,10 @@ void print_debug_info(const chip8_t *chip8) {
            chip8->instruction.NN);
     break;
   case 0x07:
-    // Increment register VX by 1
-    printf("Increment register V%X by 1, from 0x%02X to 0x%02X\n",
-           chip8->instruction.X, chip8->V[chip8->instruction.X],
-           chip8->V[chip8->instruction.X] + 1);
+    // Set register VX += NN
+    printf("Add to register V%X, from 0x%02X to 0x%02X\n", chip8->instruction.X,
+           chip8->V[chip8->instruction.X],
+           chip8->V[chip8->instruction.X] + chip8->instruction.NN);
     break;
   case 0x08: {
     switch (chip8->instruction.N) {
@@ -358,10 +484,10 @@ void print_debug_info(const chip8_t *chip8) {
              chip8->V[chip8->instruction.Y], chip8->V[chip8->instruction.X]);
       break;
     case 0x6:
-      // Set register VX = VY >> 1 (no carry)
+      // Set register VX = VX >> 1 (no carry)
       printf("Set register V%X to (0x%02X >> 1) = 0x%02X\n",
-             chip8->instruction.X, chip8->V[chip8->instruction.Y],
-             chip8->V[chip8->instruction.X]);
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.X] >> 1);
       break;
     case 0x7:
       // Set register VX = VY - VX (no borrow)
@@ -370,10 +496,10 @@ void print_debug_info(const chip8_t *chip8) {
              chip8->V[chip8->instruction.X], chip8->V[chip8->instruction.X]);
       break;
     case 0xE:
-      // Set register VX = VY << 1 (no carry)
+      // Set register VX = VX << 1 (no carry)
       printf("Set register V%X to (0x%02X << 1) = 0x%02X\n",
-             chip8->instruction.X, chip8->V[chip8->instruction.Y],
-             chip8->V[chip8->instruction.X]);
+             chip8->instruction.X, chip8->V[chip8->instruction.X],
+             chip8->V[chip8->instruction.X] << 1);
       break;
     default:
       // Wrong/unimplemented opcode
@@ -382,9 +508,26 @@ void print_debug_info(const chip8_t *chip8) {
     }
     break;
   }
+  case 0x09:
+    printf("If register V%X (0x%02X) != register V%X (0x%02X) skip next "
+           "instruction\n",
+           chip8->instruction.X, chip8->V[chip8->instruction.X],
+           chip8->instruction.Y, chip8->V[chip8->instruction.Y]);
+    break;
   case 0x0A:
     // Set index register I to NNN
     printf("Set index register I to 0x%04X\n", chip8->instruction.NNN);
+    break;
+  case 0x0B:
+    // PC = V0 + NNN
+    printf("PC = V0 (0x%02X) + NNN (0x%03X) = 0x%03X\n", chip8->V[0],
+           chip8->instruction.NNN, chip8->PC);
+    break;
+  case 0x0C:
+    // Set register VX = random byte AND NN
+    printf("Set register V%X to (rand() & 0x%02X) = 0x%02X\n",
+           chip8->instruction.X, chip8->instruction.NN,
+           chip8->V[chip8->instruction.X]);
     break;
   case 0x0D:
     // Draw sprite at VX,VY with height N
@@ -395,7 +538,74 @@ void print_debug_info(const chip8_t *chip8) {
            chip8->V[chip8->instruction.X], chip8->instruction.Y,
            chip8->V[chip8->instruction.Y], chip8->I);
     break;
-  // TODO
+  case 0x0E: {
+    switch (chip8->instruction.NN) {
+    case 0x9E:
+      // if (key() == Vx)
+      if (chip8->keypad[chip8->V[chip8->instruction.X]]) {
+        printf("If register V%X (0x%02X) == key, skip next instruction\n",
+               chip8->instruction.X, chip8->V[chip8->instruction.X]);
+      }
+      break;
+    case 0xA1:
+      // if (key() != Vx)
+      if (!chip8->keypad[chip8->V[chip8->instruction.X]]) {
+        printf("If register V%X (0x%02X) != key, skip next instruction\n",
+               chip8->instruction.X, chip8->V[chip8->instruction.X]);
+      }
+      break;
+    default:
+      break;
+    }
+    break;
+  }
+  case 0x0F: {
+    switch (chip8->instruction.NN) {
+    case 0x07:
+      printf("Set register V%X to delay timer (0x%02X)\n", chip8->instruction.X,
+             chip8->delay_timer);
+      break;
+    case 0x0A:
+      printf("Wait for key press and store in register V%X\n",
+             chip8->instruction.X);
+      break;
+    case 0x15:
+      printf("Set delay timer to V%X (0x%02X)\n", chip8->instruction.X,
+             chip8->V[chip8->instruction.X]);
+      break;
+    case 0x18:
+      printf("Set sound timer to V%X (0x%02X)\n", chip8->instruction.X,
+             chip8->V[chip8->instruction.X]);
+      break;
+    case 0x1E:
+      printf("Add V%X (0x%02X) to index register I (0x%04X)\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X], chip8->I);
+      break;
+    case 0x29:
+      printf("Set index register I to sprite address of V%X (0x%02X)\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X]);
+      break;
+    case 0x33:
+      printf("Store BCD representation of V%X (0x%02X) at memory I (0x%04X)\n",
+             chip8->instruction.X, chip8->V[chip8->instruction.X], chip8->I);
+      break;
+    case 0x55:
+      printf(
+          "Store registers V0 through V%X in memory starting at I (0x%04X)\n",
+          chip8->instruction.X, chip8->I);
+      break;
+    case 0x65:
+      printf(
+          "Read registers V0 through V%X from memory starting at I (0x%04X)\n",
+          chip8->instruction.X, chip8->I);
+      break;
+    default:
+      printf("Unimplemented opcode\n");
+      break;
+    }
+    break;
+  }
+
   default:
     printf("Unimplemented opcode\n");
     break;
@@ -498,41 +708,45 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
       // Set register VX ^= VY
       chip8->V[chip8->instruction.X] ^= chip8->V[chip8->instruction.Y];
       break;
-    case 0x4:
-      // Set register VX += VY (no carry)
+    case 0x4: {
+      // Set register VX += VY, VF = 1 if overflow
+      bool carry = ((uint16_t)chip8->V[chip8->instruction.X] +
+                    chip8->V[chip8->instruction.Y]) > 255;
       chip8->V[chip8->instruction.X] += chip8->V[chip8->instruction.Y];
-      // Set VF = 1 if there's overflow, 0 if not
-      chip8->V[0xF] =
-          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y] ? 1
-                                                                           : 0;
+      chip8->V[0xF] = carry ? 1 : 0;
       break;
-    case 0x5:
-      // Set register VX -= VY (no borrow)
+    }
+    case 0x5: {
+      // Set register VX -= VY, VF = 1 if no borrow (Vx >= Vy)
+      bool no_borrow =
+          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y];
       chip8->V[chip8->instruction.X] -= chip8->V[chip8->instruction.Y];
-      // Set VF = 1 if there's overflow, 0 if not
-      chip8->V[0xF] =
-          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y] ? 1
-                                                                           : 0;
+      chip8->V[0xF] = no_borrow ? 1 : 0;
       break;
-    case 0x6:
-      // Set register VX = VY >> 1 (no carry)
-      chip8->V[chip8->instruction.X] = chip8->V[chip8->instruction.Y] >> 1;
-      chip8->V[0xF] = chip8->V[chip8->instruction.X] & 0x1;
+    }
+    case 0x6: {
+      // Set register VX = VX >> 1, VF = LSB of VX before shift
+      bool lsb = chip8->V[chip8->instruction.X] & 0x1;
+      chip8->V[chip8->instruction.X] >>= 1;
+      chip8->V[0xF] = lsb ? 1 : 0;
       break;
-    case 0x7:
-      // Set register VX = VY - VX (no borrow)
+    }
+    case 0x7: {
+      // Set register VX = VY - VX, VF = 1 if no borrow (Vy >= Vx)
+      bool no_borrow =
+          chip8->V[chip8->instruction.Y] >= chip8->V[chip8->instruction.X];
       chip8->V[chip8->instruction.X] =
           chip8->V[chip8->instruction.Y] - chip8->V[chip8->instruction.X];
-      // Set VF = 1 if there's overflow, 0 if not
-      chip8->V[0xF] =
-          chip8->V[chip8->instruction.X] >= chip8->V[chip8->instruction.Y] ? 1
-                                                                           : 0;
+      chip8->V[0xF] = no_borrow ? 1 : 0;
       break;
-    case 0xE:
-      // Set register VX = VY << 1 (no carry)
-      chip8->V[chip8->instruction.X] = chip8->V[chip8->instruction.Y] << 1;
-      chip8->V[0xF] = chip8->V[chip8->instruction.X] >> 7;
+    }
+    case 0xE: {
+      // Set register VX = VX << 1, VF = MSB of VX before shift
+      bool msb = (chip8->V[chip8->instruction.X] >> 7) & 0x1;
+      chip8->V[chip8->instruction.X] <<= 1;
+      chip8->V[0xF] = msb ? 1 : 0;
       break;
+    }
     default:
       // Wrong/unimplemented opcode
       break;
@@ -598,6 +812,87 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
     }
     break;
   }
+  case 0x0E: {
+    switch (chip8->instruction.NN) {
+    case 0x9E:
+      // if (key() == Vx)
+      if (chip8->keypad[chip8->V[chip8->instruction.X]])
+        chip8->PC += 2;
+      break;
+    case 0xA1:
+      // if (key() != Vx)
+      if (!chip8->keypad[chip8->V[chip8->instruction.X]])
+        chip8->PC += 2;
+      break;
+    default:
+      break;
+    }
+    break;
+  }
+
+  case 0x0F:
+    switch (chip8->instruction.NN) {
+    case 0x07:
+      // Vx = get_delay()
+      chip8->V[chip8->instruction.X] = chip8->delay_timer;
+      break;
+    case 0x0A: {
+      // Vx = get_key()
+      bool any_key_pressed = false;
+      for (uint8_t i = 0; i < sizeof chip8->keypad; i++) {
+        if (chip8->keypad[i]) {
+          chip8->V[chip8->instruction.X] = i;
+          any_key_pressed = true;
+          break;
+        }
+      }
+      if (!any_key_pressed)
+        chip8->PC -= 2;
+      break;
+    }
+    case 0x15:
+      // delay_timer(Vx)
+      chip8->delay_timer = chip8->V[chip8->instruction.X];
+      break;
+    case 0x18:
+      // sound_timer(Vx)
+      chip8->sound_timer = chip8->V[chip8->instruction.X];
+      break;
+    case 0x1E:
+      // I += Vx
+      chip8->I += chip8->V[chip8->instruction.X];
+      break;
+    case 0x29:
+      // I = sprite_addr[Vx]
+      chip8->I = chip8->V[chip8->instruction.X] * 5;
+      break;
+    case 0x33: {
+      // set_BCD(Vx)
+      // *(I+0) = BCD(3);
+      // *(I+1) = BCD(2);
+      // *(I+2) = BCD(1);
+      uint8_t bcd = chip8->V[chip8->instruction.X];
+      chip8->ram[chip8->I + 0x2] = bcd % 10;
+      bcd /= 10;
+      chip8->ram[chip8->I + 0x1] = bcd % 10;
+      bcd /= 10;
+      chip8->ram[chip8->I + 0x0] = bcd;
+      break;
+    }
+    case 0x55:
+      // reg_dump(Vx, &I)
+      for (uint8_t i = 0; i <= chip8->instruction.X; i++) {
+        chip8->ram[chip8->I + i] = chip8->V[i];
+      }
+      break;
+    case 0x65:
+      // reg_load(Vx, &I)
+      for (uint8_t i = 0; i <= chip8->instruction.X; i++) {
+        chip8->V[i] = chip8->ram[chip8->I + i];
+      }
+      break;
+    }
+    break;
 
   default:
     break;
@@ -638,18 +933,29 @@ int main(int argc, char **argv) {
       continue;
 
     // Get_time();
+    uint64_t start = SDL_GetPerformanceCounter();
+
     // Emulate CHIP8 Instructions
-    emulate_instruction(&chip8, config);
+    for (uint32_t i = 0; i < (config.clock_speed / 60); i++) {
+      emulate_instruction(&chip8, config);
+    }
+
     // Get_time() elapsed since last get_time();
+    uint64_t end = SDL_GetPerformanceCounter();
+
     // Delay for approximately 60hz/60fps (16.67ms) or (16.sixseven ms)
+    double time_elapsed =
+        (double)((start - end) / 1000) / SDL_GetPerformanceFrequency();
+
     // SDL_Delay(16 - actual time elapsed);
-    SDL_Delay(16);
+    SDL_Delay(16.67f > time_elapsed ? (16.67f - time_elapsed) : 0);
 
     // Clear screen to background color before updating
     clear_screen(sdl, config);
 
     // Update window with changes
     update_screen(sdl, config, chip8);
+    update_timers(&chip8, config.clock_speed / 60);
   }
 
   // Cleanup
