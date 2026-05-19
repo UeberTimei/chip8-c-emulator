@@ -1,3 +1,4 @@
+#include <arm_neon.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -10,6 +11,8 @@
 typedef struct {
   SDL_Window *window;
   SDL_Renderer *renderer;
+  SDL_AudioSpec want, have;
+  SDL_AudioDeviceID device_id;
 } sdl_t;
 
 // Emulator configuration object
@@ -21,6 +24,9 @@ typedef struct {
   uint32_t scale_factor;
   bool pixel_outlines;
   uint32_t clock_speed;
+  uint32_t square_wave_freq;
+  uint32_t audio_sample_rate;
+  int16_t volume;
 } config_t;
 
 // Emulator states
@@ -57,16 +63,32 @@ typedef struct {
   instruction_t instruction;    // Currently executing instruction
 } chip8_t;
 
-bool init_sdl(sdl_t *sdl, const config_t config) {
+void audio_callback(void *userdata, uint8_t *stream, int len) {
+  config_t *config = (config_t *)userdata;
+
+  int16_t *audio_data = (int16_t *)stream;
+  static uint32_t running_sample_index = 0;
+  const int32_t square_wave_period =
+      config->audio_sample_rate / config->square_wave_freq;
+  const int32_t half_square_wave_period = square_wave_period / 2;
+
+  for (int i = 0; i < len / 2; i++) {
+    audio_data[i] = ((running_sample_index++ / half_square_wave_period) % 2)
+                        ? config->volume
+                        : -config->volume;
+  }
+}
+
+bool init_sdl(sdl_t *sdl, const config_t *config) {
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_TIMER) != 0) {
     SDL_Log("Could not initialize SDL subsystems! %s\n", SDL_GetError());
     return false;
   }
 
-  sdl->window = SDL_CreateWindow("UeberCHIP-8 Emulator", SDL_WINDOWPOS_CENTERED,
-                                 SDL_WINDOWPOS_CENTERED,
-                                 config.window_width * config.scale_factor,
-                                 config.window_height * config.scale_factor, 0);
+  sdl->window = SDL_CreateWindow(
+      "UeberCHIP-8 Emulator", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+      config->window_width * config->scale_factor,
+      config->window_height * config->scale_factor, 0);
 
   if (!sdl->window) {
     SDL_Log("Could not create SDL window! %s\n", SDL_GetError());
@@ -79,6 +101,32 @@ bool init_sdl(sdl_t *sdl, const config_t config) {
     SDL_Log("Could not create SDL renderer! %s\n", SDL_GetError());
     return false;
   }
+
+  sdl->want = (SDL_AudioSpec){
+      .freq = 44100,          // 41100hz "CD" quality
+      .format = AUDIO_S16LSB, // signed 16-bit little-endian samples
+      .channels = 1,          // mono audio
+      .samples = 512,
+      .callback = audio_callback,
+      .userdata = (void *)config,
+  };
+
+  // Open audio device and check we got what we wanted
+  sdl->device_id = SDL_OpenAudioDevice(NULL, 0, &sdl->want, &sdl->have,
+                                       SDL_AUDIO_ALLOW_FORMAT_CHANGE);
+
+  if (sdl->device_id == 0) {
+    SDL_Log("Could not open audio device! %s\n", SDL_GetError());
+    return false;
+  }
+
+  if ((sdl->want.format != sdl->have.format) ||
+      (sdl->want.channels != sdl->have.channels)) {
+    SDL_Log("Could not get desired audio spec! \n");
+    return false;
+  }
+
+  SDL_PauseAudioDevice(sdl->device_id, 1); // Start audio device paused
 
   return true;
 }
@@ -146,13 +194,18 @@ bool init_chip8(chip8_t *chip8, const char *rom_name) {
 // Set up intial config
 bool set_config_from_args(config_t *config, const int argc, const char **argv) {
   // Set defaults
-  *config = (config_t){.window_width = 64,
-                       .window_height = 32,
-                       .foreground_color = 0xFFFFFFFF, // white
-                       .background_color = 0x000000FF, // black
-                       .scale_factor = 20,
-                       .pixel_outlines = true,
-                       .clock_speed = 700};
+  *config = (config_t){
+      .window_width = 64,
+      .window_height = 32,
+      .foreground_color = 0xFFFFFFFF, // white
+      .background_color = 0x000000FF, // black
+      .scale_factor = 20,
+      .pixel_outlines = true,
+      .clock_speed = 700,
+      .square_wave_freq = 440,    // 440hz for middle A
+      .audio_sample_rate = 44100, // CD quality audio
+      .volume = 3000,
+  };
 
   // Override defaults from passed in args
   for (size_t i = 1; i < (size_t)argc; i++) {
@@ -165,6 +218,7 @@ bool set_config_from_args(config_t *config, const int argc, const char **argv) {
 void final_cleanup(const sdl_t sdl) {
   SDL_DestroyRenderer(sdl.renderer);
   SDL_DestroyWindow(sdl.window);
+  SDL_CloseAudioDevice(sdl.device_id);
   SDL_Quit(); // Shut down SDL
 }
 
@@ -226,13 +280,15 @@ void update_screen(const sdl_t sdl, const config_t config,
   SDL_RenderPresent(sdl.renderer);
 }
 
-void update_timers(chip8_t *chip8, uint64_t cycles_this_frame) {
+void update_timers(const sdl_t sdl, chip8_t *chip8) {
   if (chip8->delay_timer > 0)
-    chip8->delay_timer -= cycles_this_frame;
+    chip8->delay_timer--;
   if (chip8->sound_timer > 0) {
-    chip8->sound_timer -= cycles_this_frame;
+    chip8->sound_timer--;
+    SDL_PauseAudioDevice(sdl.device_id, 0);
   } else {
-  };
+    SDL_PauseAudioDevice(sdl.device_id, 1);
+  }
 }
 
 // CHIP8 keypad colemak
@@ -912,7 +968,7 @@ int main(int argc, char **argv) {
 
   // Initialize SDL
   sdl_t sdl = {0};
-  if (!init_sdl(&sdl, config))
+  if (!init_sdl(&sdl, &config))
     exit(EXIT_FAILURE);
 
   // Initialize CHIP8 Machine
@@ -945,7 +1001,7 @@ int main(int argc, char **argv) {
 
     // Delay for approximately 60hz/60fps (16.67ms) or (16.sixseven ms)
     double time_elapsed =
-        (double)((start - end) / 1000) / SDL_GetPerformanceFrequency();
+        (double)((start - end) * 1000) / SDL_GetPerformanceFrequency();
 
     // SDL_Delay(16 - actual time elapsed);
     SDL_Delay(16.67f > time_elapsed ? (16.67f - time_elapsed) : 0);
@@ -955,7 +1011,7 @@ int main(int argc, char **argv) {
 
     // Update window with changes
     update_screen(sdl, config, chip8);
-    update_timers(&chip8, config.clock_speed / 60);
+    update_timers(sdl, &chip8);
   }
 
   // Cleanup
