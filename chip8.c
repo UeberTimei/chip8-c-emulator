@@ -27,6 +27,7 @@ typedef struct {
   uint32_t square_wave_freq;
   uint32_t audio_sample_rate;
   int16_t volume;
+  float color_lerp_rate;
 } config_t;
 
 // Emulator states
@@ -50,18 +51,40 @@ typedef struct {
 typedef struct {
   emulator_state_t state;
   uint8_t ram[4096];
-  bool display_buffer[64 * 32]; // Emulate original CHIP8 resolution pixels
-  uint16_t stack[12];           // Subroutine stack
-  uint16_t *stack_ptr;          // Stack pointer
-  uint8_t V[16];                // Data registers V0-VF
-  uint16_t I;                   // Index register
-  uint16_t PC;                  // Program counter
-  uint8_t delay_timer;          // Decrements at 60Hz when > 0
-  uint8_t sound_timer;          // Decrements at 60Hz and plays tone when > 0
-  bool keypad[16];              // Hexadecimal keypad 0x0-0xF
-  char *rom_name;               // Name of the loaded ROM file
-  instruction_t instruction;    // Currently executing instruction
+  bool display_buffer[64 * 32];  // Emulate original CHIP8 resolution pixels
+  uint32_t pixel_color[64 * 32]; // CHIP8 pixel colors to draw
+  uint16_t stack[12];            // Subroutine stack
+  uint16_t *stack_ptr;           // Stack pointer
+  uint8_t V[16];                 // Data registers V0-VF
+  uint16_t I;                    // Index register
+  uint16_t PC;                   // Program counter
+  uint8_t delay_timer;           // Decrements at 60Hz when > 0
+  uint8_t sound_timer;           // Decrements at 60Hz and plays tone when > 0
+  bool keypad[16];               // Hexadecimal keypad 0x0-0xF
+  char *rom_name;                // Name of the loaded ROM file
+  instruction_t instruction;     // Currently executing instruction
+  bool draw;                     // Update screen yes/no
 } chip8_t;
+
+uint32_t color_lerp(const uint32_t start_color, const uint32_t end_color,
+                    const float t) {
+  const uint8_t s_r = (start_color >> 24) & 0xFF;
+  const uint8_t s_g = (start_color >> 16) & 0xFF;
+  const uint8_t s_b = (start_color >> 8) & 0xFF;
+  const uint8_t s_a = (start_color >> 0) & 0xFF;
+
+  const uint8_t e_r = (end_color >> 24) & 0xFF;
+  const uint8_t e_g = (end_color >> 16) & 0xFF;
+  const uint8_t e_b = (end_color >> 8) & 0xFF;
+  const uint8_t e_a = (end_color >> 0) & 0xFF;
+
+  const uint8_t return_r = ((1 - t) * s_r) + (t * e_r);
+  const uint8_t return_g = ((1 - t) * s_g) + (t * e_g);
+  const uint8_t return_b = ((1 - t) * s_b) + (t * e_b);
+  const uint8_t return_a = ((1 - t) * s_a) + (t * e_a);
+
+  return ((return_r << 24) | (return_g << 16) | (return_b << 8) | return_a);
+}
 
 void audio_callback(void *userdata, uint8_t *stream, int len) {
   config_t *config = (config_t *)userdata;
@@ -131,7 +154,7 @@ bool init_sdl(sdl_t *sdl, const config_t *config) {
   return true;
 }
 
-bool init_chip8(chip8_t *chip8, const char *rom_name) {
+bool init_chip8(chip8_t *chip8, const config_t config, const char *rom_name) {
   const uint32_t entry_point = 0x200; // CHIP8 Roms will be loaded to 0x200
   const uint8_t font[] = {
       0xF0, 0x90, 0x90, 0x90, 0xF0, // 0
@@ -151,6 +174,9 @@ bool init_chip8(chip8_t *chip8, const char *rom_name) {
       0xF0, 0x80, 0xF0, 0x80, 0xF0, // E
       0xF0, 0x80, 0xF0, 0x80, 0x80  // F
   };
+
+  // Initialize CHIP8 machine
+  memset(chip8, 0, sizeof(chip8_t));
 
   // Load font
   memcpy(&chip8->ram[0], font, sizeof(font));
@@ -187,6 +213,8 @@ bool init_chip8(chip8_t *chip8, const char *rom_name) {
   chip8->PC = entry_point; // Start program counter at ROM entry point
   chip8->rom_name = (char *)rom_name;
   chip8->stack_ptr = &chip8->stack[0];
+  memset(&chip8->pixel_color[0], config.background_color,
+         sizeof chip8->pixel_color);
 
   return true;
 }
@@ -205,6 +233,7 @@ bool set_config_from_args(config_t *config, const int argc, const char **argv) {
       .square_wave_freq = 440,    // 440hz for middle A
       .audio_sample_rate = 44100, // CD quality audio
       .volume = 3000,
+      .color_lerp_rate = 0.7, // between 0.0 and 1.0
   };
 
   // Override defaults from passed in args
@@ -234,16 +263,15 @@ void clear_screen(const sdl_t sdl, const config_t config) {
 }
 
 // Update screen with changes
-void update_screen(const sdl_t sdl, const config_t config,
-                   const chip8_t chip8) {
+void update_screen(const sdl_t sdl, const config_t config, chip8_t *chip8) {
   SDL_Rect rectangle = {
       .x = 0, .y = 0, .w = config.scale_factor, .h = config.scale_factor};
 
   // Grab color values to draw
-  const uint8_t foreground_r = (config.foreground_color >> 24) & 0xFF;
-  const uint8_t foreground_g = (config.foreground_color >> 16) & 0xFF;
-  const uint8_t foreground_b = (config.foreground_color >> 8) & 0xFF;
-  const uint8_t foreground_a = (config.foreground_color >> 0) & 0xFF;
+  // const uint8_t foreground_r = (config.foreground_color >> 24) & 0xFF;
+  // const uint8_t foreground_g = (config.foreground_color >> 16) & 0xFF;
+  // const uint8_t foreground_b = (config.foreground_color >> 8) & 0xFF;
+  // const uint8_t foreground_a = (config.foreground_color >> 0) & 0xFF;
 
   const uint8_t background_r = (config.background_color >> 24) & 0xFF;
   const uint8_t background_g = (config.background_color >> 16) & 0xFF;
@@ -251,17 +279,27 @@ void update_screen(const sdl_t sdl, const config_t config,
   const uint8_t background_a = (config.background_color >> 0) & 0xFF;
 
   // Loop through display pixels, draw a rectangle per pixel to the SDL window
-  for (uint32_t i = 0; i < sizeof chip8.display_buffer; i++) {
+  for (uint32_t i = 0; i < sizeof chip8->display_buffer; i++) {
     // Translate 1D index i value to 2D X/Y coordinates
     // X = i % window width
     // Y = i / window width
     rectangle.x = (i % config.window_width) * config.scale_factor;
     rectangle.y = (i / config.window_width) * config.scale_factor;
 
-    if (chip8.display_buffer[i]) {
+    if (chip8->display_buffer[i]) {
       // Pixel is on, draw foreground color
-      SDL_SetRenderDrawColor(sdl.renderer, foreground_r, foreground_g,
-                             foreground_b, foreground_a);
+      if (chip8->pixel_color[i] != config.foreground_color) {
+        chip8->pixel_color[i] =
+            color_lerp(chip8->pixel_color[i], config.foreground_color,
+                       config.color_lerp_rate);
+      }
+
+      const uint8_t r = (chip8->pixel_color[i] >> 24) & 0xFF;
+      const uint8_t g = (chip8->pixel_color[i] >> 16) & 0xFF;
+      const uint8_t b = (chip8->pixel_color[i] >> 8) & 0xFF;
+      const uint8_t a = (chip8->pixel_color[i] >> 0) & 0xFF;
+
+      SDL_SetRenderDrawColor(sdl.renderer, r, g, b, a);
       SDL_RenderFillRect(sdl.renderer, &rectangle);
 
       // If user wants pixel outlines, draw a black rect around the pixel
@@ -271,9 +309,19 @@ void update_screen(const sdl_t sdl, const config_t config,
         SDL_RenderDrawRect(sdl.renderer, &rectangle);
       }
     } else {
+      if (chip8->pixel_color[i] != config.background_color) {
+        chip8->pixel_color[i] =
+            color_lerp(chip8->pixel_color[i], config.background_color,
+                       config.color_lerp_rate);
+      }
+
+      const uint8_t r = (chip8->pixel_color[i] >> 24) & 0xFF;
+      const uint8_t g = (chip8->pixel_color[i] >> 16) & 0xFF;
+      const uint8_t b = (chip8->pixel_color[i] >> 8) & 0xFF;
+      const uint8_t a = (chip8->pixel_color[i] >> 0) & 0xFF;
+
       // Pixel is off, draw background color
-      SDL_SetRenderDrawColor(sdl.renderer, background_r, background_g,
-                             background_b, background_a);
+      SDL_SetRenderDrawColor(sdl.renderer, r, g, b, a);
       SDL_RenderFillRect(sdl.renderer, &rectangle);
     }
   }
@@ -296,7 +344,7 @@ void update_timers(const sdl_t sdl, chip8_t *chip8) {
 // 456D         qwfp
 // 789E         arst
 // A0BF         zxcv
-void handle_input(chip8_t *chip8) {
+void handle_input(chip8_t *chip8, config_t *config) {
   SDL_Event event;
 
   while (SDL_PollEvent(&event)) {
@@ -317,6 +365,41 @@ void handle_input(chip8_t *chip8) {
           chip8->state = RUNNING; // Resume
           puts("========== RUNNNING ==========");
         }
+        break;
+
+      case SDLK_EQUALS:
+        // Reset CHIP8 machine for the current ROM
+        init_chip8(chip8, *config, chip8->rom_name);
+        break;
+
+      case SDLK_n:
+        // Decrease color lerp rate
+        if (config->color_lerp_rate > 0.1) {
+          config->color_lerp_rate -= 0.1;
+          printf("\nColor lerp rate: %.1f\n", config->color_lerp_rate);
+        }
+        break;
+
+      case SDLK_e:
+        // Increase color lerp rate
+        if (config->color_lerp_rate < 1.0) {
+          config->color_lerp_rate += 0.1;
+          printf("\nColor lerp rate: %.1f\n", config->color_lerp_rate);
+        }
+        break;
+
+      case SDLK_l:
+        // Decrease volume
+        if (config->volume > 0)
+          config->volume -= 500;
+        printf("Volume: %d\n", config->volume);
+        break;
+
+      case SDLK_u:
+        // Increase volume
+        if (config->volume < INT16_MAX)
+          config->volume += 500;
+        printf("Volume: %d\n", config->volume);
         break;
 
       case SDLK_1:
@@ -694,6 +777,7 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
     if (chip8->instruction.NN == 0xE0) {
       // Clear display
       memset(&chip8->display_buffer, 0, sizeof(chip8->display_buffer));
+      chip8->draw = true;
     } else if (chip8->instruction.opcode == 0xEE) {
       // Return from subroutine
       // "pop"
@@ -866,6 +950,9 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
       if (++Y_coordinate >= config.window_height)
         break;
     }
+
+    chip8->draw = true;
+
     break;
   }
   case 0x0E: {
@@ -975,7 +1062,7 @@ int main(int argc, char **argv) {
   chip8_t chip8 = {0};
   const char *rom_name = argv[1];
 
-  if (!init_chip8(&chip8, rom_name))
+  if (!init_chip8(&chip8, config, rom_name))
     exit(EXIT_FAILURE);
 
   // Seed random number generator
@@ -984,7 +1071,7 @@ int main(int argc, char **argv) {
   // Main emulator loop
   while (chip8.state != QUIT) {
     // Handle user input
-    handle_input(&chip8);
+    handle_input(&chip8, &config);
     if (chip8.state == PAUSED)
       continue;
 
@@ -1006,11 +1093,12 @@ int main(int argc, char **argv) {
     // SDL_Delay(16 - actual time elapsed);
     SDL_Delay(16.67f > time_elapsed ? (16.67f - time_elapsed) : 0);
 
-    // Clear screen to background color before updating
-    clear_screen(sdl, config);
-
     // Update window with changes
-    update_screen(sdl, config, chip8);
+    if (chip8.draw) {
+      update_screen(sdl, config, &chip8);
+      chip8.draw = false;
+    }
+
     update_timers(sdl, &chip8);
   }
 
