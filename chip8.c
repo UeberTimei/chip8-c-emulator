@@ -28,6 +28,7 @@ typedef struct {
   uint32_t audio_sample_rate;
   int16_t volume;
   float color_lerp_rate;
+  bool display_wait;
 } config_t;
 
 // Emulator states
@@ -64,6 +65,7 @@ typedef struct {
   char *rom_name;                // Name of the loaded ROM file
   instruction_t instruction;     // Currently executing instruction
   bool draw;                     // Update screen yes/no
+  bool display_wait_triggered; // Halt execution for the frame after sprite draw
 } chip8_t;
 
 uint32_t color_lerp(const uint32_t start_color, const uint32_t end_color,
@@ -219,8 +221,9 @@ bool init_chip8(chip8_t *chip8, const config_t config, const char *rom_name) {
   return true;
 }
 
-// Set up intial config
-bool set_config_from_args(config_t *config, const int argc, const char **argv) {
+// Set up initial config and return the ROM file name
+const char *set_config_from_args(config_t *config, const int argc,
+                                 const char **argv) {
   // Set defaults
   *config = (config_t){
       .window_width = 64,
@@ -234,14 +237,29 @@ bool set_config_from_args(config_t *config, const int argc, const char **argv) {
       .audio_sample_rate = 44100, // CD quality audio
       .volume = 3000,
       .color_lerp_rate = 0.7, // between 0.0 and 1.0
+      .display_wait = true,
   };
 
+  const char *rom_name = NULL;
+
   // Override defaults from passed in args
-  for (size_t i = 1; i < (size_t)argc; i++) {
-    (void)argv[i];
+  for (int i = 1; i < argc; i++) {
+    if (strcmp(argv[i], "--no-display-wait") == 0 ||
+        strcmp(argv[i], "-ndw") == 0) {
+      config->display_wait = false;
+    } else if (strcmp(argv[i], "--display-wait") == 0 ||
+               strcmp(argv[i], "-dw") == 0) {
+      config->display_wait = true;
+    } else if (strcmp(argv[i], "--clock") == 0 || strcmp(argv[i], "-c") == 0) {
+      if (i + 1 < argc) {
+        config->clock_speed = atoi(argv[++i]);
+      }
+    } else if (argv[i][0] != '-') {
+      rom_name = argv[i];
+    }
   }
 
-  return true;
+  return rom_name;
 }
 
 void final_cleanup(const sdl_t sdl) {
@@ -370,6 +388,11 @@ void handle_input(chip8_t *chip8, config_t *config) {
       case SDLK_EQUALS:
         // Reset CHIP8 machine for the current ROM
         init_chip8(chip8, *config, chip8->rom_name);
+        break;
+
+      case SDLK_o:
+        config->display_wait = !config->display_wait;
+        printf("Display wait quirk: %s\n", config->display_wait ? "ON" : "OFF");
         break;
 
       case SDLK_n:
@@ -839,14 +862,17 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
     case 0x1:
       // Set register VX |= VY
       chip8->V[chip8->instruction.X] |= chip8->V[chip8->instruction.Y];
+      chip8->V[0xF] = 0;
       break;
     case 0x2:
       // Set register VX &= VY
       chip8->V[chip8->instruction.X] &= chip8->V[chip8->instruction.Y];
+      chip8->V[0xF] = 0;
       break;
     case 0x3:
       // Set register VX ^= VY
       chip8->V[chip8->instruction.X] ^= chip8->V[chip8->instruction.Y];
+      chip8->V[0xF] = 0;
       break;
     case 0x4: {
       // Set register VX += VY, VF = 1 if overflow
@@ -865,9 +891,10 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
       break;
     }
     case 0x6: {
-      // Set register VX = VX >> 1, VF = LSB of VX before shift
-      bool lsb = chip8->V[chip8->instruction.X] & 0x1;
-      chip8->V[chip8->instruction.X] >>= 1;
+      // Set register VX = VY >> 1, VF = LSB of VY before shift (always copies VY to VX and shifts)
+      uint8_t val = chip8->V[chip8->instruction.Y];
+      bool lsb = val & 0x1;
+      chip8->V[chip8->instruction.X] = val >> 1;
       chip8->V[0xF] = lsb ? 1 : 0;
       break;
     }
@@ -881,9 +908,10 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
       break;
     }
     case 0xE: {
-      // Set register VX = VX << 1, VF = MSB of VX before shift
-      bool msb = (chip8->V[chip8->instruction.X] >> 7) & 0x1;
-      chip8->V[chip8->instruction.X] <<= 1;
+      // Set register VX = VY << 1, VF = MSB of VY before shift (always copies VY to VX and shifts)
+      uint8_t val = chip8->V[chip8->instruction.Y];
+      bool msb = (val >> 7) & 0x1;
+      chip8->V[chip8->instruction.X] = val << 1;
       chip8->V[0xF] = msb ? 1 : 0;
       break;
     }
@@ -952,6 +980,9 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
     }
 
     chip8->draw = true;
+    if (config.display_wait) {
+      chip8->display_wait_triggered = true;
+    }
 
     break;
   }
@@ -1027,12 +1058,14 @@ void emulate_instruction(chip8_t *chip8, const config_t config) {
       for (uint8_t i = 0; i <= chip8->instruction.X; i++) {
         chip8->ram[chip8->I + i] = chip8->V[i];
       }
+      chip8->I += chip8->instruction.X + 1;
       break;
     case 0x65:
       // reg_load(Vx, &I)
       for (uint8_t i = 0; i <= chip8->instruction.X; i++) {
         chip8->V[i] = chip8->ram[chip8->I + i];
       }
+      chip8->I += chip8->instruction.X + 1;
       break;
     }
     break;
@@ -1050,8 +1083,16 @@ int main(int argc, char **argv) {
 
   // Configure emulator
   config_t config = {0};
-  if (!set_config_from_args(&config, argc, (const char **)argv))
+  const char *rom_name =
+      set_config_from_args(&config, argc, (const char **)argv);
+  if (!rom_name) {
+    fprintf(stderr, "Usage: %s [options] <rom_name>\n", argv[0]);
+    fprintf(stderr, "Options:\n");
+    fprintf(stderr, "  --no-display-wait, -ndw   Disable display wait quirk\n");
+    fprintf(stderr, "  --display-wait, -dw      Enable display wait quirk (default)\n");
+    fprintf(stderr, "  --clock, -c <speed>      Set clock speed (default: 700)\n");
     exit(EXIT_FAILURE);
+  }
 
   // Initialize SDL
   sdl_t sdl = {0};
@@ -1060,7 +1101,6 @@ int main(int argc, char **argv) {
 
   // Initialize CHIP8 Machine
   chip8_t chip8 = {0};
-  const char *rom_name = argv[1];
 
   if (!init_chip8(&chip8, config, rom_name))
     exit(EXIT_FAILURE);
@@ -1081,14 +1121,18 @@ int main(int argc, char **argv) {
     // Emulate CHIP8 Instructions
     for (uint32_t i = 0; i < (config.clock_speed / 60); i++) {
       emulate_instruction(&chip8, config);
+      if (chip8.display_wait_triggered) {
+        break;
+      }
     }
+    chip8.display_wait_triggered = false;
 
     // Get_time() elapsed since last get_time();
     uint64_t end = SDL_GetPerformanceCounter();
 
     // Delay for approximately 60hz/60fps (16.67ms) or (16.sixseven ms)
     double time_elapsed =
-        (double)((start - end) * 1000) / SDL_GetPerformanceFrequency();
+        (double)((end - start) * 1000) / SDL_GetPerformanceFrequency();
 
     // SDL_Delay(16 - actual time elapsed);
     SDL_Delay(16.67f > time_elapsed ? (16.67f - time_elapsed) : 0);
